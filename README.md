@@ -4,6 +4,8 @@ Simple prototype for a Pirates of Jupiter shooter game.
 
 A mix of orbital mechanics and mission based space shooter. 
 
+Feedback welcomed, this is a simple prototype to work through ideas around umixing gravity and shooting. Future iteration will be based on godot and will use handmade assets made out construction paper for a more homey look. 
+
 ## License
 
 The game source code is licensed under the [MIT License](LICENSE). The background music is excluded from that license and remains available under its separate Creative Commons license below.
