@@ -49,7 +49,13 @@
   const BASE_MAP_SCALE = 15;
   const MAP_DENSITY_MULTIPLIER = MAP_SCALE / BASE_MAP_SCALE;
   const ENEMY_DENSITY_MULTIPLIER = MAP_DENSITY_MULTIPLIER * 1.25;
+  const ENEMY_MISSION_COMPLETION_MULTIPLIER = 1.1;
   const ASTEROID_DENSITY_MULTIPLIER = MAP_DENSITY_MULTIPLIER * 1.55;
+  const ASTEROID_BELT_ACTIVE_SHARE = 0.7;
+  const NEARBY_RANDOM_ASTEROID_TARGET = 60;
+  const NEARBY_RANDOM_ASTEROID_RANGE_IN_VIEWPORTS = 1.25;
+  const MIN_BELT_ROCK_COUNT = 1500;
+  const MAX_BELT_ROCK_COUNT = 3200;
   const ORBIT_MISSION_PLANET_IDS = Object.freeze(["mars", "earth", "jupiter"]);
   const TUTORIAL_MISSION_COUNT = 4;
   const BACKGROUND_MUSIC_GAIN = 0.06;
@@ -212,12 +218,14 @@
       this.player = null;
       this.spaceStation = null;
       this.asteroids = [];
+      this.asteroidBeltRocks = [];
       this.enemies = [];
       this.bullets = [];
       this.debris = [];
       this.powerups = [];
       this.playerKillCount = 0;
       this.missionIndex = 0;
+      this.completedMissionCount = 0;
       this.missionProgress = 0;
       this.missionDirection = 0;
       this.missionLastAngle = null;
@@ -300,6 +308,7 @@
       this.powerups.length = 0;
       this.playerKillCount = 0;
       this.missionIndex = 0;
+      this.completedMissionCount = 0;
       this.shieldRewards = 0;
       this.carrierObjectiveActive = false;
       this.carrierDestroyed = false;
@@ -323,9 +332,7 @@
       this.pursuitGroupRefreshTimer = 0;
 
       this.spawnPlayer();
-      for (let index = 0; index < this.asteroidPopulationTarget(); index += 1) {
-        this.addAsteroid();
-      }
+      this.seedAsteroids();
       for (let index = 0; index < this.enemyPopulationTarget(this.currentLevel.enemyTarget, openingEnemyMultiplier); index += 1) {
         this.addEnemy("scout");
       }
@@ -448,6 +455,7 @@
         minimum: mars.orbitRadius * 1.22,
         maximum: jupiter.orbitRadius * 0.86,
       };
+      this.asteroidBeltRocks = this.createAsteroidBeltRocks();
       const stationOrbitRadius = Math.max(this.sunRadius * 4.7, this.viewShortSide * 0.86);
       const stationOrbitAngle = this.spaceStation ? this.spaceStation.orbitAngle : 2.55;
       const stationX = this.centerX + Math.cos(stationOrbitAngle) * stationOrbitRadius;
@@ -527,6 +535,38 @@
         this.miniMap.height = Math.round(this.miniMapHeight * this.pixelRatio);
         this.miniMapContext.setTransform(this.pixelRatio, 0, 0, this.pixelRatio, 0, 0);
       }
+    }
+
+    createAsteroidBeltRocks() {
+      if (!this.asteroidBelt || !this.sun) return [];
+
+      const rockCount = Math.round(clamp(
+        this.viewShortSide * 2.55,
+        MIN_BELT_ROCK_COUNT,
+        MAX_BELT_ROCK_COUNT,
+      ));
+      const centerRadius = (this.asteroidBelt.minimum + this.asteroidBelt.maximum) / 2;
+      const halfWidth = (this.asteroidBelt.maximum - this.asteroidBelt.minimum) / 2;
+      const rocks = [];
+
+      for (let index = 0; index < rockCount; index += 1) {
+        // Stratified angles keep the whole band filled while the jitter prevents
+        // it from reading as a mechanically even dotted circle.
+        const angle = TAU * ((index + Math.random()) / rockCount);
+        const radialOffset = (Math.random() + Math.random() - 1) * halfWidth;
+        const orbitRadius = centerRadius + radialOffset;
+        const largeRock = Math.random() < 0.075;
+        const radius = largeRock ? random(7, 15) : random(1.8, 6.2);
+        rocks.push({
+          x: this.centerX + Math.cos(angle) * orbitRadius,
+          y: this.centerY + Math.sin(angle) * orbitRadius,
+          radius,
+          tilt: random(0, TAU),
+          brightness: largeRock ? random(0.52, 0.78) : random(0.22, 0.54),
+        });
+      }
+
+      return rocks;
     }
 
     loop(timestamp) {
@@ -740,10 +780,13 @@
     }
 
     pursuitEnemyTarget() {
-      if (this.missionIndex >= ORBIT_MISSION_PLANET_IDS.length) return MAX_PURSUING_ENEMIES;
-      if (this.missionIndex === JUPITER_MISSION_INDEX) return 72;
-      if (this.missionIndex === 1) return 40;
-      return MIN_PURSUING_ENEMIES;
+      let baseTarget = MIN_PURSUING_ENEMIES;
+      if (this.missionIndex >= ORBIT_MISSION_PLANET_IDS.length) baseTarget = MAX_PURSUING_ENEMIES;
+      else if (this.missionIndex === JUPITER_MISSION_INDEX) baseTarget = 72;
+      else if (this.missionIndex === 1) baseTarget = 40;
+      return Math.min(MAX_PURSUING_ENEMIES, Math.round(
+        baseTarget * this.completedMissionEnemyMultiplier(),
+      ));
     }
 
     refreshPursuitGroup() {
@@ -779,8 +822,53 @@
       return Math.round(this.currentLevel.asteroidTarget * ASTEROID_DENSITY_MULTIPLIER);
     }
 
+    asteroidBeltPopulationTarget() {
+      return Math.round(this.asteroidPopulationTarget() * ASTEROID_BELT_ACTIVE_SHARE);
+    }
+
+    nearbyRandomAsteroidCount() {
+      if (!this.player || !this.player.active) return 0;
+      const range = this.viewShortSide * NEARBY_RANDOM_ASTEROID_RANGE_IN_VIEWPORTS;
+      const rangeSquared = range * range;
+      return this.asteroids.filter((asteroid) =>
+        !asteroid.dead &&
+        !asteroid.inAsteroidBelt &&
+        this.distanceSquaredWrapped(asteroid, this.player) <= rangeSquared,
+      ).length;
+    }
+
+    seedAsteroids() {
+      const total = this.asteroidPopulationTarget();
+      const beltTarget = this.asteroidBeltPopulationTarget();
+      const nearbyTarget = Math.min(NEARBY_RANDOM_ASTEROID_TARGET, total - beltTarget);
+
+      for (let index = 0; index < beltTarget; index += 1) {
+        this.addAsteroid({ inAsteroidBelt: true });
+      }
+      for (let index = 0; index < nearbyTarget; index += 1) {
+        this.addAsteroid({ inAsteroidBelt: false, nearPlayer: true });
+      }
+      for (let index = this.asteroids.length; index < total; index += 1) {
+        this.addAsteroid({ inAsteroidBelt: false });
+      }
+    }
+
     enemyPopulationTarget(baseTarget, missionMultiplier = this.enemySpawnMultiplier()) {
-      return Math.round(baseTarget * missionMultiplier * ENEMY_DENSITY_MULTIPLIER);
+      return Math.round(
+        baseTarget *
+        missionMultiplier *
+        ENEMY_DENSITY_MULTIPLIER *
+        this.completedMissionEnemyMultiplier(),
+      );
+    }
+
+    completedMissionEnemyMultiplier() {
+      return Math.pow(ENEMY_MISSION_COMPLETION_MULTIPLIER, this.completedMissionCount);
+    }
+
+    registerCompletedMission() {
+      this.completedMissionCount += 1;
+      return this.completedMissionEnemyMultiplier();
     }
 
     updateSpawning(dt) {
@@ -795,11 +883,22 @@
       this.bomberSpawnTimer -= dt;
       this.carrierSpawnTimer -= dt;
 
-      if (
-        this.asteroids.length < this.asteroidPopulationTarget() &&
-        this.asteroidSpawnTimer <= 0
+      const asteroidTarget = this.asteroidPopulationTarget();
+      const beltAsteroidCount = this.asteroids.filter((asteroid) =>
+        !asteroid.dead && asteroid.inAsteroidBelt,
+      ).length;
+      if (this.asteroidSpawnTimer <= 0 && beltAsteroidCount < this.asteroidBeltPopulationTarget()) {
+        this.addAsteroid({ inAsteroidBelt: true });
+        this.asteroidSpawnTimer = this.currentLevel.asteroidSpawnInterval / ASTEROID_DENSITY_MULTIPLIER;
+      } else if (
+        this.asteroidSpawnTimer <= 0 &&
+        this.nearbyRandomAsteroidCount() < NEARBY_RANDOM_ASTEROID_TARGET &&
+        this.asteroids.length < asteroidTarget
       ) {
-        this.addAsteroid();
+        this.addAsteroid({ inAsteroidBelt: false, nearPlayer: true });
+        this.asteroidSpawnTimer = this.currentLevel.asteroidSpawnInterval / ASTEROID_DENSITY_MULTIPLIER;
+      } else if (this.asteroidSpawnTimer <= 0 && this.asteroids.length < asteroidTarget) {
+        this.addAsteroid({ inAsteroidBelt: false });
         this.asteroidSpawnTimer = this.currentLevel.asteroidSpawnInterval / ASTEROID_DENSITY_MULTIPLIER;
       }
 
@@ -837,7 +936,12 @@
 
       // Bombers join the regular enemy pool once the first one has been introduced.
       if (this.missionIndex >= 1) {
-        const bomberTarget = Math.max(1, Math.round(3 * enemyMultiplier * ENEMY_DENSITY_MULTIPLIER));
+        const bomberTarget = Math.max(1, Math.round(
+          3 *
+          enemyMultiplier *
+          ENEMY_DENSITY_MULTIPLIER *
+          this.completedMissionEnemyMultiplier(),
+        ));
         const bomberCount = this.enemies.filter((enemy) =>
           enemy.variant === "bomber" && !enemy.missionEnemy,
         ).length;
@@ -854,7 +958,10 @@
         const regularCarrierCount = this.enemies.filter((enemy) =>
           enemy.variant === "carrier" && !enemy.missionEnemy,
         ).length;
-        if (regularCarrierCount < 1 && this.carrierSpawnTimer <= 0) {
+        const regularCarrierTarget = Math.max(1, Math.round(
+          this.completedMissionEnemyMultiplier(),
+        ));
+        if (regularCarrierCount < regularCarrierTarget && this.carrierSpawnTimer <= 0) {
           this.addEnemy("carrier");
           this.carrierSpawnTimer = CARRIER_SPAWN_INTERVAL /
             (enemyMultiplier * ENEMY_DENSITY_MULTIPLIER);
@@ -915,10 +1022,10 @@
       this.syncHud();
     }
 
-    addAsteroid() {
+    addAsteroid(options = {}) {
       let candidate = null;
       for (let attempt = 0; attempt < 16; attempt += 1) {
-        candidate = window.SpacewarEnemies.createAsteroid(this);
+        candidate = window.SpacewarEnemies.createAsteroid(this, options);
         if (
           !this.collidingCelestial(candidate) &&
           (
@@ -971,7 +1078,10 @@
       const announcementPrefix = options.announcementPrefix || "Low speed detected.";
       let deployed = 0;
       for (const [variant, count] of reinforcements) {
-        for (let index = 0; index < count; index += 1) {
+        const scaledCount = Math.max(1, Math.round(
+          count * this.completedMissionEnemyMultiplier(),
+        ));
+        for (let index = 0; index < scaledCount; index += 1) {
           if (this.addEnemy(variant)) deployed += 1;
         }
       }
@@ -1973,6 +2083,7 @@
     completeMission(target) {
       const completedName = target.name.toUpperCase();
       const completedMissionNumber = this.missionIndex + 1;
+      const enemyPopulationMultiplier = this.registerCompletedMission();
       const introducedEnemy = this.awardMissionPrize(target, completedMissionNumber);
       this.missionIndex += 1;
       if (this.missionIndex === JUPITER_MISSION_INDEX) {
@@ -1980,17 +2091,17 @@
         this.jupiterSwarmReinforcementCooldown = JUPITER_SWARM_REINFORCEMENT_COOLDOWN;
       }
       if (this.missionIndex >= ORBIT_MISSION_PLANET_IDS.length) {
-        this.showToast(`Tutorial orbit complete // first carrier inbound`);
+        this.showToast(`Tutorial orbit complete // hostiles +10% // first carrier inbound`);
         this.announce(
-          `Orbit of ${completedName} complete. Hull restored, shield ${this.shieldRewards} online. Tutorial mission four is now active: destroy the first carrier.`,
+          `Orbit of ${completedName} complete. Hull restored, shield ${this.shieldRewards} online. Hostile population is now ${Math.round(enemyPopulationMultiplier * 100)} percent of its launch strength. Tutorial mission four is now active: destroy the first carrier.`,
         );
       } else {
         const nextTarget = this.missionTarget();
         this.showToast(
-          `${completedName} orbit complete // shield ${this.shieldRewards} // ${introducedEnemy} inbound`,
+          `${completedName} orbit complete // hostiles +10% // ${introducedEnemy} inbound`,
         );
         this.announce(
-          `Orbit of ${completedName} complete. Hull restored, shield ${this.shieldRewards} online, and ${introducedEnemy} inbound. Next mission: orbit ${nextTarget.name}.`,
+          `Orbit of ${completedName} complete. Hull restored, shield ${this.shieldRewards} online, and ${introducedEnemy} inbound. Hostile population is now ${Math.round(enemyPopulationMultiplier * 100)} percent of its launch strength. Next mission: orbit ${nextTarget.name}.`,
         );
       }
       this.resetActiveMissionProgress();
@@ -2018,14 +2129,15 @@
 
     completeCarrierObjective() {
       if (!this.carrierObjectiveActive) return;
+      const enemyPopulationMultiplier = this.registerCompletedMission();
       this.carrierObjectiveActive = false;
       this.carrierDestroyed = true;
       this.missionIndex = 4;
       this.deliveryState = "collect";
       this.deliveryTarget = null;
       this.resetActiveMissionProgress();
-      this.showToast("Tutorial complete // collect a station package");
-      this.announce("The tutorial carrier is destroyed. Return to Orbital Station, collect a package, then orbit its assigned destination. Future carriers are ordinary enemies, not objectives.");
+      this.showToast("Tutorial complete // hostiles +10% // collect a station package");
+      this.announce(`The tutorial carrier is destroyed. Hostile population is now ${Math.round(enemyPopulationMultiplier * 100)} percent of its launch strength. Return to Orbital Station, collect a package, then orbit its assigned destination. Future carriers are ordinary enemies, not objectives.`);
       if (this.player && this.player.active && this.player.docked) this.pickupDeliveryPackage();
     }
 
@@ -2050,14 +2162,15 @@
 
     completeDelivery(target) {
       if (this.deliveryState !== "deliver" || target !== this.deliveryTarget) return;
+      const enemyPopulationMultiplier = this.registerCompletedMission();
       this.lastDeliveryTargetId = target.id;
       this.deliveryTarget = null;
       this.deliveryState = "collect";
       if (this.player) this.player.cargoPackage = false;
       this.resetActiveMissionProgress();
-      this.showToast(`Package ${this.deliveryCount} delivered // return to station`);
+      this.showToast(`Package ${this.deliveryCount} delivered // hostiles +10% // return to station`);
       this.announce(
-        `Package ${this.deliveryCount} delivered to ${target.name}. Return to Orbital Station for the next package.`,
+        `Package ${this.deliveryCount} delivered to ${target.name}. Hostile population is now ${Math.round(enemyPopulationMultiplier * 100)} percent of its launch strength. Return to Orbital Station for the next package.`,
       );
     }
 
@@ -2186,6 +2299,7 @@
       context.fillRect(0, 0, this.viewWidth, this.viewHeight);
 
       this.drawGrid();
+      this.drawAsteroidBelt();
       this.drawOrbitProjection();
       this.drawSun(time);
       this.drawPlanets(time);
@@ -2212,7 +2326,7 @@
       if (this.player && this.player.active) {
         this.drawWorldBody(this.player, () => this.drawPlayer(time));
       }
-      this.drawCelestialPointers();
+      this.drawCelestialPointers(time);
 
       const vignette = context.createRadialGradient(
         this.viewWidth / 2,
@@ -2229,7 +2343,33 @@
       this.drawMiniMap();
     }
 
-    drawCelestialPointers() {
+    drawAsteroidBelt() {
+      if (!this.asteroidBeltRocks.length) return;
+
+      const context = this.context;
+      context.save();
+      for (const rock of this.asteroidBeltRocks) {
+        const position = this.worldToScreen(rock.x, rock.y);
+        const size = rock.radius * this.cameraZoom;
+        if (!this.isOnScreen(position, size + 2)) continue;
+
+        context.fillStyle = `rgba(206, 187, 225, ${rock.brightness})`;
+        context.beginPath();
+        for (let side = 0; side < 5; side += 1) {
+          const angle = rock.tilt + (side / 5) * TAU;
+          const variance = side % 2 === 0 ? 1 : 0.72;
+          const x = position.x + Math.cos(angle) * size * variance;
+          const y = position.y + Math.sin(angle) * size * variance;
+          if (side === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.closePath();
+        context.fill();
+      }
+      context.restore();
+    }
+
+    drawCelestialPointers(time) {
       if (!this.player || !this.player.active) return;
 
       const context = this.context;
@@ -2272,15 +2412,25 @@
         const arrowRadius = 41 + index * 11;
         const arrowX = shipPosition.x + directionX * arrowRadius;
         const arrowY = shipPosition.y + directionY * arrowRadius;
-        const arrowScale = isMissionTarget ? 1.34 : 1;
+        const pulse = isMissionTarget ? (Math.sin(time * 6.2) + 1) / 2 : 0;
+        const arrowScale = isMissionTarget ? 1.24 + pulse * 0.22 : 1;
 
         context.save();
         context.translate(arrowX, arrowY);
         context.rotate(Math.atan2(directionY, directionX));
-        context.globalAlpha = isMissionTarget ? 0.9 : 0.3;
+        context.globalAlpha = isMissionTarget ? 0.76 + pulse * 0.24 : 0.3;
         context.fillStyle = target.color;
         context.shadowColor = target.color;
-        context.shadowBlur = isMissionTarget ? 14 : 5;
+        context.shadowBlur = isMissionTarget ? 12 + pulse * 18 : 5;
+        if (isMissionTarget) {
+          context.strokeStyle = target.color;
+          context.globalAlpha = 0.2 + pulse * 0.35;
+          context.lineWidth = 1.2;
+          context.beginPath();
+          context.arc(0, 0, 10 + pulse * 8, 0, TAU);
+          context.stroke();
+          context.globalAlpha = 0.76 + pulse * 0.24;
+        }
         context.beginPath();
         context.moveTo(6.4 * arrowScale, 0);
         context.lineTo(-4.7 * arrowScale, -3.8 * arrowScale);
@@ -2293,7 +2443,7 @@
         const labelRadius = arrowRadius + 12;
         const labelX = shipPosition.x + directionX * labelRadius;
         const labelY = shipPosition.y + directionY * labelRadius;
-        context.globalAlpha = isMissionTarget ? 0.96 : 0.38;
+        context.globalAlpha = isMissionTarget ? 0.82 + pulse * 0.18 : 0.38;
         context.fillStyle = target.color;
         context.shadowColor = target.color;
         context.shadowBlur = isMissionTarget ? 10 : 4;
@@ -2301,7 +2451,12 @@
           ? '700 10px "SFMono-Regular", ui-monospace, monospace'
           : '700 8.5px "SFMono-Regular", ui-monospace, monospace';
         context.textAlign = Math.abs(directionX) < 0.28 ? "center" : directionX > 0 ? "left" : "right";
-        context.fillText(isMissionTarget ? `▶ ${target.label}` : target.label, labelX, labelY);
+        const distanceLabel = `${Math.round(distance * KILOMETERS_PER_WORLD_UNIT).toLocaleString()} km`;
+        context.fillText(
+          isMissionTarget ? `▶ ${target.label} // ${distanceLabel}` : target.label,
+          labelX,
+          labelY,
+        );
       }
 
       context.restore();

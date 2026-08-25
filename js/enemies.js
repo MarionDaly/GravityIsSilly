@@ -3,6 +3,7 @@
 
   const TAU = Math.PI * 2;
   const KILOMETERS_PER_WORLD_UNIT = 0.42;
+  const ENGAGEMENT_RANGE_MULTIPLIER = 1.35;
   // Enemies use the same velocity units as the player. Their engines are
   // intentionally powerful enough to reach this cap while pursuing, rather
   // than spending most of an encounter below it.
@@ -149,13 +150,29 @@
     };
   }
 
-  function createAsteroid(world) {
-    const inAsteroidBelt = Boolean(world.asteroidBelt && Math.random() < 0.74);
-    const primary = inAsteroidBelt ? world.sun : chooseOrbitPrimary(world);
+  function createAsteroid(world, options = {}) {
+    const inAsteroidBelt =
+      typeof options.inAsteroidBelt === "boolean"
+        ? options.inAsteroidBelt
+        : Boolean(world.asteroidBelt && Math.random() < 0.74);
+    const spawnNearPlayer = Boolean(options.nearPlayer && world.player && world.player.active);
+    const primary = inAsteroidBelt || spawnNearPlayer ? world.sun : chooseOrbitPrimary(world);
     const bounds = inAsteroidBelt
       ? world.asteroidBelt
       : orbitBounds(world, primary);
-    const position = orbitalPosition(world, primary, bounds.minimum, bounds.maximum);
+    const position = spawnNearPlayer
+      ? (() => {
+        const angle = random(0, TAU);
+        const minimum = Math.max(world.viewShortSide * 0.38, world.player.radius + 150);
+        const maximum = Math.max(minimum + 120, world.viewShortSide * 1.6);
+        const distance = Math.sqrt(random(minimum * minimum, maximum * maximum));
+        return {
+          x: world.wrapValue(world.player.x + Math.cos(angle) * distance, world.width),
+          y: world.wrapValue(world.player.y + Math.sin(angle) * distance, world.height),
+          radius: distance,
+        };
+      })()
+      : orbitalPosition(world, primary, bounds.minimum, bounds.maximum);
     const direction = Math.random() < 0.82 ? 1 : -1;
     const orbit = world.makeOrbitVelocity(
       position.x,
@@ -164,7 +181,11 @@
       direction,
       primary,
     );
-    const radius = inAsteroidBelt ? random(10, 29) : random(16, 36);
+    const radius = inAsteroidBelt
+      ? random(10, 29)
+      : spawnNearPlayer
+      ? random(9, 22)
+      : random(16, 36);
     const vertexCount = Math.floor(random(7, 12));
     const vertices = [];
 
@@ -189,6 +210,7 @@
       maxSpeed: 245,
       orbitPrimaryId: primary.id,
       inAsteroidBelt,
+      spawnedNearPlayer: spawnNearPlayer,
       dead: false,
     };
   }
@@ -207,6 +229,7 @@
       primary,
     );
     const fireScale = stats.usesLevelFireRate ? level.enemyFireInterval : 1;
+    const fireInterval = random(stats.fireDelayMin, stats.fireDelayMax) * fireScale;
 
     return {
       type: "enemy",
@@ -226,9 +249,11 @@
       effectColor: stats.effectColor,
       turnRate: stats.turnRate,
       thrustPower: stats.thrustPower,
-      engageRange: stats.engageRange,
-      fireInterval: random(stats.fireDelayMin, stats.fireDelayMax) * fireScale,
-      fireCooldown: random(stats.fireDelayMin, stats.fireDelayMax) * fireScale,
+      engageRange: stats.engageRange * ENGAGEMENT_RANGE_MULTIPLIER,
+      fireInterval,
+      // Close enemies should threaten the player immediately instead of all
+      // starting with a full firing delay after they enter the scene.
+      fireCooldown: fireInterval * random(0.35, 0.65),
       burstShotsRemaining: 0,
       burstCooldown: 0,
       hullRegenInterval: stats.hullRegenInterval || 0,
@@ -251,6 +276,7 @@
     const forwardX = Math.cos(launchAngle);
     const forwardY = Math.sin(launchAngle);
     const launchDistance = carrier.radius + stats.radius + 7;
+    const fireInterval = random(stats.fireDelayMin, stats.fireDelayMax);
 
     return {
       type: "enemy",
@@ -270,9 +296,9 @@
       effectColor: stats.effectColor,
       turnRate: stats.turnRate,
       thrustPower: stats.thrustPower,
-      engageRange: stats.engageRange,
-      fireInterval: random(stats.fireDelayMin, stats.fireDelayMax),
-      fireCooldown: random(stats.fireDelayMin, stats.fireDelayMax) * 0.65,
+      engageRange: stats.engageRange * ENGAGEMENT_RANGE_MULTIPLIER,
+      fireInterval,
+      fireCooldown: fireInterval * random(0.25, 0.5),
       burstShotsRemaining: 0,
       burstCooldown: 0,
       launchCooldown: 0,
@@ -297,6 +323,7 @@
     let desiredAngle = enemy.angle;
     let distanceToPlayer = Infinity;
     let velocityError = 0;
+    let firingAngle = null;
 
     if (!passive && world.player && world.player.active) {
       const delta = world.shortestDelta(enemy, world.player);
@@ -316,6 +343,22 @@
       velocityError = Math.hypot(velocityErrorX, velocityErrorY);
       if (velocityError > 8) {
         desiredAngle = Math.atan2(velocityErrorY, velocityErrorX);
+      }
+
+      // Flight control matches velocity, but gun control must lead the ship's
+      // actual position. Blending the two gives enemies a stable firing posture
+      // rather than demanding that their thrust vector be perfectly aligned.
+      const projectileSpeed = enemy.variant === "bomber" ? 170 : 820;
+      const firingLeadSeconds = Math.min(
+        enemy.variant === "bomber" ? 1.2 : 0.8,
+        distanceToPlayer / projectileSpeed,
+      );
+      const firingDeltaX = delta.x + world.player.vx * firingLeadSeconds;
+      const firingDeltaY = delta.y + world.player.vy * firingLeadSeconds;
+      firingAngle = Math.atan2(firingDeltaY, firingDeltaX);
+      if (distanceToPlayer < enemy.engageRange * 1.15) {
+        const aimBias = distanceToPlayer < enemy.engageRange ? 0.82 : 0.5;
+        desiredAngle += normalizeAngle(firingAngle - desiredAngle) * aimBias;
       }
     }
 
@@ -346,12 +389,22 @@
       Math.sin(enemy.angle) * acceleration,
     );
 
+    const firingCone = enemy.variant === "carrier"
+      ? 0.98
+      : enemy.variant === "bomber"
+      ? 0.86
+      : enemy.variant === "destroyer"
+      ? 0.78
+      : 0.7;
+    const aimError = firingAngle === null
+      ? Infinity
+      : Math.abs(normalizeAngle(firingAngle - enemy.angle));
     const canFire =
       !passive &&
       world.player &&
       world.player.active &&
       distanceToPlayer < Math.min(world.shortSide * 0.68, enemy.engageRange) &&
-      Math.abs(turnDelta) < (enemy.variant === "carrier" ? 0.64 : 0.48);
+      aimError < firingCone;
 
     if (enemy.variant === "destroyer" && enemy.burstShotsRemaining > 0) {
       if (canFire && enemy.burstCooldown <= 0) {
@@ -366,7 +419,7 @@
         enemy.burstCooldown = 0.15;
         enemy.fireCooldown = enemy.fireInterval;
       } else {
-        enemy.fireCooldown = enemy.fireInterval * random(0.82, 1.18);
+        enemy.fireCooldown = enemy.fireInterval * random(0.62, 0.86);
       }
     }
 
