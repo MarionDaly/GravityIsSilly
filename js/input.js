@@ -12,7 +12,9 @@
     ["KeyD", "right"],
     ["Space", "fire"],
     ["KeyB", "bomb"],
+    ["KeyV", "superBomb"],
     ["KeyM", "mute"],
+    ["Escape", "pause"],
   ]);
 
   class InputController {

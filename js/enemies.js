@@ -447,7 +447,7 @@
     }
   }
 
-  function drawAsteroid(context, asteroid) {
+  function drawAsteroid(context, asteroid, lowEffects = false) {
     context.save();
     context.translate(asteroid.x, asteroid.y);
     context.rotate(asteroid.angle);
@@ -463,7 +463,7 @@
     context.strokeStyle = "rgba(188, 171, 215, 0.9)";
     context.lineWidth = 1.25;
     context.shadowColor = "rgba(164, 128, 210, 0.45)";
-    context.shadowBlur = 8;
+    context.shadowBlur = lowEffects ? 0 : 8;
     context.fill();
     context.stroke();
 
@@ -480,25 +480,25 @@
     context.restore();
   }
 
-  function drawEnemy(context, enemy) {
+  function drawEnemy(context, enemy, lowEffects = false) {
     if (enemy.variant === "heavy") {
-      drawHeavyEnemy(context, enemy);
+      drawHeavyEnemy(context, enemy, lowEffects);
       return;
     }
     if (enemy.variant === "bomber") {
-      drawBomberEnemy(context, enemy);
+      drawBomberEnemy(context, enemy, lowEffects);
       return;
     }
     if (enemy.variant === "destroyer") {
-      drawDestroyerEnemy(context, enemy);
+      drawDestroyerEnemy(context, enemy, lowEffects);
       return;
     }
     if (enemy.variant === "carrier") {
-      drawCarrierEnemy(context, enemy);
+      drawCarrierEnemy(context, enemy, lowEffects);
       return;
     }
     if (enemy.variant === "dart") {
-      drawDartEnemy(context, enemy);
+      drawDartEnemy(context, enemy, lowEffects);
       return;
     }
 
@@ -506,7 +506,7 @@
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = "#62e9ff";
-    context.shadowBlur = 13;
+    context.shadowBlur = lowEffects ? 0 : 13;
     context.fillStyle = "rgba(98, 233, 255, 0.2)";
     context.strokeStyle = "#7df0ff";
     context.lineWidth = 1.35;
@@ -552,13 +552,13 @@
     }
   }
 
-  function drawBomberEnemy(context, enemy) {
+  function drawBomberEnemy(context, enemy, lowEffects) {
     const isHit = enemy.hitFlash > 0;
     context.save();
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = isHit ? "#fff0e8" : "#ff725e";
-    context.shadowBlur = isHit ? 20 : 15;
+    context.shadowBlur = lowEffects ? 0 : isHit ? 20 : 15;
     context.fillStyle = isHit ? "rgba(255, 241, 230, 0.54)" : "rgba(255, 89, 72, 0.24)";
     context.strokeStyle = isHit ? "#fff3e8" : "#ff9d86";
     context.lineWidth = 1.65;
@@ -600,13 +600,13 @@
     context.restore();
   }
 
-  function drawDestroyerEnemy(context, enemy) {
+  function drawDestroyerEnemy(context, enemy, lowEffects) {
     const isHit = enemy.hitFlash > 0 && Math.floor(enemy.hitFlash * 30) % 2 === 0;
     context.save();
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = isHit ? "#fff4ff" : "#b78cff";
-    context.shadowBlur = isHit ? 24 : 19;
+    context.shadowBlur = lowEffects ? 0 : isHit ? 24 : 19;
     context.fillStyle = isHit ? "rgba(255, 245, 255, 0.5)" : "rgba(151, 91, 255, 0.24)";
     context.strokeStyle = isHit ? "#fff4ff" : "#d4bcff";
     context.lineWidth = 1.9;
@@ -644,13 +644,13 @@
     context.restore();
   }
 
-  function drawCarrierEnemy(context, enemy) {
+  function drawCarrierEnemy(context, enemy, lowEffects) {
     const isHit = enemy.hitFlash > 0 && Math.floor(enemy.hitFlash * 26) % 2 === 0;
     context.save();
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = isHit ? "#f0ffe5" : "#a9ff7c";
-    context.shadowBlur = isHit ? 28 : 23;
+    context.shadowBlur = lowEffects ? 0 : isHit ? 28 : 23;
     context.fillStyle = isHit ? "rgba(239, 255, 229, 0.52)" : "rgba(93, 221, 113, 0.22)";
     context.strokeStyle = isHit ? "#f4ffe9" : "#c6ff9f";
     context.lineWidth = 2.1;
@@ -703,12 +703,12 @@
     context.restore();
   }
 
-  function drawDartEnemy(context, enemy) {
+  function drawDartEnemy(context, enemy, lowEffects) {
     context.save();
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = "#ff8dce";
-    context.shadowBlur = 11;
+    context.shadowBlur = lowEffects ? 0 : 11;
     context.fillStyle = "rgba(255, 104, 190, 0.34)";
     context.strokeStyle = "#ffb7e5";
     context.lineWidth = 1.1;
@@ -723,13 +723,13 @@
     context.restore();
   }
 
-  function drawHeavyEnemy(context, enemy) {
+  function drawHeavyEnemy(context, enemy, lowEffects) {
     const isHit = enemy.hitFlash > 0 && Math.floor(enemy.hitFlash * 30) % 2 === 0;
     context.save();
     context.translate(enemy.x, enemy.y);
     context.rotate(enemy.angle);
     context.shadowColor = isHit ? "#fff7db" : "#ffad5b";
-    context.shadowBlur = isHit ? 22 : 16;
+    context.shadowBlur = lowEffects ? 0 : isHit ? 22 : 16;
     context.fillStyle = isHit ? "rgba(255, 247, 219, 0.52)" : "rgba(255, 126, 65, 0.22)";
     context.strokeStyle = isHit ? "#fff5da" : "#ffbd70";
     context.lineWidth = 1.65;

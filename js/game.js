@@ -1,9 +1,9 @@
 (function gameModule() {
   "use strict";
 
-  const FIXED_DT = 1 / 120;
+  const FIXED_DT = 1 / 90;
   const MAX_FRAME_DT = 0.05;
-  const MAX_STEPS = 12;
+  const MAX_STEPS = 8;
   const TAU = Math.PI * 2;
   const KILOMETERS_PER_WORLD_UNIT = 0.42;
   const PLAYER_MAX_SPEED = 300 / KILOMETERS_PER_WORLD_UNIT;
@@ -23,6 +23,7 @@
   const POWERUP_MAGNET_RANGE = 900;
   const POWERUP_MAGNET_ACCELERATION = 320;
   const ENEMY_BULLET_SPEED = 350 / KILOMETERS_PER_WORLD_UNIT;
+  const MAX_ENEMY_PROJECTILES = 180;
   const PLAYER_FIRE_COOLDOWN = 0.18;
   const PLAYER_BOMB_COOLDOWN = 0.65;
   const ENEMY_SPAWN_MULTIPLIERS = Object.freeze([0.42, 0.9, 2, 2.6]);
@@ -62,11 +63,14 @@
   const MIN_CAMERA_ZOOM = 0.68;
   const MAX_CAMERA_ZOOM = 1.02;
   const CAMERA_ZOOM_RESPONSE = 5.5;
-  const PROJECTION_DT = 1 / 30;
-  const PROJECTION_SECONDS = 18;
-  const TACTICAL_PROJECTION_SECONDS = PROJECTION_SECONDS * 2;
-  const PROJECTION_REFRESH_INTERVAL = 1 / 12;
-  const DISTANT_SIMULATION_INTERVAL = 1 / 30;
+  const PROJECTION_DT = 1 / 24;
+  const PROJECTION_SECONDS = 15;
+  const TACTICAL_PROJECTION_SECONDS = 24;
+  const PROJECTION_REFRESH_INTERVAL = 1 / 8;
+  const DISTANT_SIMULATION_INTERVAL = 1 / 12;
+  const SPAWN_UPDATE_INTERVAL = 0.2;
+  const MINI_MAP_RENDER_INTERVAL = 1 / 30;
+  const MAX_PIXEL_RATIO = 1.5;
   const HIGH_FIDELITY_SIMULATION_RANGE = 3400;
   const MINIMAP_PROJECTION_POINT_STRIDE = 4;
   const TACTICAL_ENEMY_PROXIMITY = 2400;
@@ -192,8 +196,11 @@
 
       this.elements = {
         startScreen: document.getElementById("startScreen"),
+        pauseScreen: document.getElementById("pauseScreen"),
         gameOverScreen: document.getElementById("gameOverScreen"),
         startButton: document.getElementById("startButton"),
+        pauseRestartButton: document.getElementById("pauseRestartButton"),
+        continueButton: document.getElementById("continueButton"),
         restartButton: document.getElementById("restartButton"),
         score: document.getElementById("scoreDisplay"),
         speed: document.getElementById("speedDisplay"),
@@ -247,6 +254,8 @@
       this.heavyEnemySpawnTimer = 0;
       this.bomberSpawnTimer = 0;
       this.carrierSpawnTimer = 0;
+      this.spawnUpdateTimer = SPAWN_UPDATE_INTERVAL;
+      this.nextMiniMapRenderTime = 0;
       this.orbitProjectionTimer = 0;
       this.swarmActive = false;
       this.swarmReinforcementCooldown = 0;
@@ -262,6 +271,12 @@
       this.reducedMotion = Boolean(
         window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       );
+      const userAgent = navigator.userAgent || "";
+      this.isSafari =
+        /Safari\//.test(userAgent) &&
+        !/(Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS|Android)/.test(userAgent);
+      this.lowEffects = this.reducedMotion || this.isSafari;
+      if (this.isSafari) document.documentElement.classList.add("is-safari");
 
       this.loop = this.loop.bind(this);
       this.resize = this.resize.bind(this);
@@ -269,7 +284,7 @@
 
       window.addEventListener("resize", this.resize);
       window.addEventListener("keydown", (event) => {
-        if (event.code === "Space" || event.code === "KeyB") {
+        if (event.code === "Space" || event.code === "KeyB" || event.code === "KeyV") {
           this.ensureAudio();
           this.startBackgroundMusic();
         }
@@ -280,6 +295,8 @@
       });
       this.elements.startButton.addEventListener("click", this.handlePrimaryAction);
       this.elements.restartButton.addEventListener("click", this.handlePrimaryAction);
+      this.elements.pauseRestartButton.addEventListener("click", () => this.startGame());
+      this.elements.continueButton.addEventListener("click", () => this.resumeGame());
 
       this.resize();
       this.syncHud();
@@ -326,6 +343,7 @@
       this.heavyEnemySpawnTimer = this.currentLevel.heavyEnemySpawnInterval / openingEnemyMultiplier;
       this.bomberSpawnTimer = BOMBER_SPAWN_INTERVAL / openingEnemyMultiplier;
       this.carrierSpawnTimer = CARRIER_SPAWN_INTERVAL / openingEnemyMultiplier;
+      this.spawnUpdateTimer = SPAWN_UPDATE_INTERVAL;
       this.swarmActive = false;
       this.swarmReinforcementCooldown = 0;
       this.jupiterSwarmReinforcementCooldown = 0;
@@ -341,6 +359,7 @@
       }
 
       this.elements.startScreen.hidden = true;
+      this.elements.pauseScreen.hidden = true;
       this.elements.gameOverScreen.hidden = true;
       this.startBackgroundMusic();
       this.input.clearPressed();
@@ -354,8 +373,31 @@
       this.elements.finalScore.textContent = String(this.score).padStart(4, "0");
       this.elements.gameOverScreen.hidden = false;
       this.elements.startScreen.hidden = true;
+      this.elements.pauseScreen.hidden = true;
       this.syncHud();
       this.announce(`Game over. Final score ${this.score}. Press Space to restart.`);
+    }
+
+    pauseGame() {
+      if (this.state !== "playing") return;
+      this.state = "paused";
+      this.accumulator = 0;
+      this.elements.pauseScreen.hidden = false;
+      if (this.backgroundMusic && !this.backgroundMusic.paused) this.backgroundMusic.pause();
+      this.input.clearPressed();
+      this.announce("Game paused. Press Escape to continue or choose an action.");
+    }
+
+    resumeGame() {
+      if (this.state !== "paused") return;
+      this.state = "playing";
+      this.accumulator = 0;
+      this.lastTimestamp = 0;
+      this.elements.pauseScreen.hidden = true;
+      this.startBackgroundMusic();
+      this.input.clearPressed();
+      this.announce("Mission resumed.");
+      this.focusCanvas();
     }
 
     focusCanvas() {
@@ -364,6 +406,10 @@
       } catch (error) {
         this.canvas.focus();
       }
+    }
+
+    glowBlur(amount) {
+      return this.lowEffects ? 0 : amount;
     }
 
     resize() {
@@ -522,7 +568,8 @@
         this.cameraY = this.centerY;
       }
 
-      this.pixelRatio = clamp(window.devicePixelRatio || 1, 1, 2);
+      const pixelRatioCap = this.isSafari ? 1 : MAX_PIXEL_RATIO;
+      this.pixelRatio = clamp(window.devicePixelRatio || 1, 1, pixelRatioCap);
       this.canvas.width = Math.round(this.viewWidth * this.pixelRatio);
       this.canvas.height = Math.round(this.viewHeight * this.pixelRatio);
       this.context.setTransform(this.pixelRatio, 0, 0, this.pixelRatio, 0, 0);
@@ -580,6 +627,11 @@
         this.syncSoundStatus();
         this.syncBackgroundMusic();
         this.announce(this.muted ? "Sound muted." : "Sound enabled.");
+      }
+
+      if (this.input.consumePressed("pause")) {
+        if (this.state === "playing") this.pauseGame();
+        else if (this.state === "paused") this.resumeGame();
       }
 
       const firePressed = this.input.consumePressed("fire");
@@ -675,7 +727,11 @@
       this.resolveCollisions();
       this.updateMission();
       this.pruneDeadObjects();
-      this.updateSpawning(dt);
+      this.spawnUpdateTimer -= dt;
+      if (this.spawnUpdateTimer <= 0) {
+        this.updateSpawning(SPAWN_UPDATE_INTERVAL);
+        this.spawnUpdateTimer += SPAWN_UPDATE_INTERVAL;
+      }
       this.updateCamera(dt);
       this.orbitProjectionTimer -= dt;
       if (this.orbitProjectionTimer <= 0) {
@@ -763,6 +819,14 @@
       }
 
       if (this.input.isDown("bomb") && player.bombCooldown <= 0 && this.firePlayerBomb()) {
+        player.bombCooldown = PLAYER_BOMB_COOLDOWN;
+      }
+
+      if (
+        this.input.isDown("superBomb") &&
+        player.bombCooldown <= 0 &&
+        this.firePlayerBomb("superBomb")
+      ) {
         player.bombCooldown = PLAYER_BOMB_COOLDOWN;
       }
     }
@@ -1202,9 +1266,9 @@
       this.playSound("shoot");
     }
 
-    firePlayerBomb() {
+    firePlayerBomb(kind = "bomb") {
       const player = this.player;
-      if (player.superBombCharges > 0) {
+      if (kind === "superBomb" && player.superBombCharges > 0) {
         player.superBombCharges -= 1;
         this.spawnPlayerProjectile(0, "superBomb");
         this.showToast("Superbomb launched // 10× blast radius");
@@ -1213,7 +1277,7 @@
         return true;
       }
 
-      if (player.bombCharges > 0) {
+      if (kind === "bomb" && player.bombCharges > 0) {
         player.bombCharges -= 1;
         this.spawnPlayerProjectile(0, "bomb");
         this.showToast("Impact bomb launched");
@@ -1259,6 +1323,12 @@
     }
 
     fireEnemyBullet(enemy) {
+      let activeEnemyProjectileCount = 0;
+      for (const bullet of this.bullets) {
+        if (!bullet.dead && bullet.owner === "enemy") activeEnemyProjectileCount += 1;
+      }
+      if (activeEnemyProjectileCount >= MAX_ENEMY_PROJECTILES) return false;
+
       const forwardX = Math.cos(enemy.angle);
       const forwardY = Math.sin(enemy.angle);
       const isBomberBomb = enemy.variant === "bomber";
@@ -1279,6 +1349,7 @@
         dead: false,
       });
       this.playSound(isBomberBomb ? "enemyBomb" : "enemyShoot");
+      return true;
     }
 
     resolveCollisions() {
@@ -1648,7 +1719,7 @@
       } else {
         this.player.superBombCharges += 1;
         this.showToast(`Superbomb stored // ${this.player.superBombCharges} ready`);
-        this.announce("Superbomb collected. Press B to launch it; it homes and detonates with a tenfold blast radius.");
+        this.announce("Superbomb collected. Press V to launch it; it homes and detonates with a tenfold blast radius.");
       }
       this.playSound("pickup");
       this.syncHud();
@@ -2309,7 +2380,9 @@
       this.drawMissionOrbit();
 
       for (const asteroid of this.asteroids) {
-        this.drawWorldBody(asteroid, () => window.SpacewarEnemies.drawAsteroid(context, asteroid));
+        this.drawWorldBody(asteroid, () =>
+          window.SpacewarEnemies.drawAsteroid(context, asteroid, this.lowEffects),
+        );
       }
       for (const fragment of this.debris) {
         this.drawWorldBody(fragment, () => this.drawDebris(fragment));
@@ -2318,7 +2391,9 @@
         this.drawWorldBody(powerup, () => this.drawPowerup(powerup));
       }
       for (const enemy of this.enemies) {
-        this.drawWorldBody(enemy, () => window.SpacewarEnemies.drawEnemy(context, enemy));
+        this.drawWorldBody(enemy, () =>
+          window.SpacewarEnemies.drawEnemy(context, enemy, this.lowEffects),
+        );
       }
       for (const bullet of this.bullets) {
         this.drawWorldBody(bullet, () => this.drawBullet(bullet));
@@ -2328,23 +2403,38 @@
       }
       this.drawCelestialPointers(time);
 
-      const vignette = context.createRadialGradient(
-        this.viewWidth / 2,
-        this.viewHeight / 2,
-        this.viewShortSide * 0.2,
-        this.viewWidth / 2,
-        this.viewHeight / 2,
-        this.viewShortSide * 0.78,
-      );
-      vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-      vignette.addColorStop(1, "rgba(0, 0, 0, 0.34)");
-      context.fillStyle = vignette;
-      context.fillRect(0, 0, this.viewWidth, this.viewHeight);
-      this.drawMiniMap();
+      if (!this.lowEffects) {
+        const vignette = context.createRadialGradient(
+          this.viewWidth / 2,
+          this.viewHeight / 2,
+          this.viewShortSide * 0.2,
+          this.viewWidth / 2,
+          this.viewHeight / 2,
+          this.viewShortSide * 0.78,
+        );
+        vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+        vignette.addColorStop(1, "rgba(0, 0, 0, 0.34)");
+        context.fillStyle = vignette;
+        context.fillRect(0, 0, this.viewWidth, this.viewHeight);
+      }
+      if (time >= this.nextMiniMapRenderTime) {
+        this.drawMiniMap();
+        this.nextMiniMapRenderTime = time + MINI_MAP_RENDER_INTERVAL;
+      }
     }
 
     drawAsteroidBelt() {
       if (!this.asteroidBeltRocks.length) return;
+
+      const cameraToSunX = this.screenDelta(this.centerX, this.cameraX, this.width);
+      const cameraToSunY = this.screenDelta(this.centerY, this.cameraY, this.height);
+      const cameraDistanceToSun = Math.hypot(cameraToSunX, cameraToSunY);
+      const viewportRadius = Math.hypot(this.viewWidth, this.viewHeight) /
+        (2 * Math.max(this.cameraZoom, 0.1));
+      if (
+        cameraDistanceToSun + viewportRadius < this.asteroidBelt.minimum ||
+        cameraDistanceToSun - viewportRadius > this.asteroidBelt.maximum
+      ) return;
 
       const context = this.context;
       context.save();
@@ -2421,7 +2511,7 @@
         context.globalAlpha = isMissionTarget ? 0.76 + pulse * 0.24 : 0.3;
         context.fillStyle = target.color;
         context.shadowColor = target.color;
-        context.shadowBlur = isMissionTarget ? 12 + pulse * 18 : 5;
+        context.shadowBlur = this.glowBlur(isMissionTarget ? 12 + pulse * 18 : 5);
         if (isMissionTarget) {
           context.strokeStyle = target.color;
           context.globalAlpha = 0.2 + pulse * 0.35;
@@ -2446,7 +2536,7 @@
         context.globalAlpha = isMissionTarget ? 0.82 + pulse * 0.18 : 0.38;
         context.fillStyle = target.color;
         context.shadowColor = target.color;
-        context.shadowBlur = isMissionTarget ? 10 : 4;
+        context.shadowBlur = this.glowBlur(isMissionTarget ? 10 : 4);
         context.font = isMissionTarget
           ? '700 10px "SFMono-Regular", ui-monospace, monospace'
           : '700 8.5px "SFMono-Regular", ui-monospace, monospace';
@@ -2474,7 +2564,7 @@
       context.save();
       context.strokeStyle = target.coreColor;
       context.shadowColor = target.coreColor;
-      context.shadowBlur = 9;
+      context.shadowBlur = this.glowBlur(9);
       context.globalAlpha = 0.38;
       context.lineWidth = 1.35;
       context.setLineDash([8, 7]);
@@ -2596,7 +2686,7 @@
 
       context.fillStyle = "#ffd84a";
       context.shadowColor = "#ffd84a";
-      context.shadowBlur = 7;
+      context.shadowBlur = this.glowBlur(7);
       context.beginPath();
       context.arc(sun.x, sun.y, 3.2, 0, TAU);
       context.fill();
@@ -2606,7 +2696,7 @@
         const position = mapPosition(planet);
         context.save();
         context.shadowColor = planet.coreColor;
-        context.shadowBlur = 5;
+        context.shadowBlur = this.glowBlur(5);
         context.fillStyle = planet.coreColor;
         context.beginPath();
         context.arc(position.x, position.y, 2.6, 0, TAU);
@@ -2623,7 +2713,7 @@
         context.translate(position.x, position.y);
         context.rotate(this.spaceStation.angle);
         context.shadowColor = "#dffaff";
-        context.shadowBlur = 6;
+        context.shadowBlur = this.glowBlur(6);
         context.fillStyle = "#dffaff";
         context.fillRect(-3.5, -0.8, 7, 1.6);
         context.fillStyle = "#4e95df";
@@ -2672,7 +2762,7 @@
         context.rotate(this.player.angle);
         context.fillStyle = "#ff6bc5";
         context.shadowColor = "#ff4fbd";
-        context.shadowBlur = 6;
+        context.shadowBlur = this.glowBlur(6);
         context.beginPath();
         context.moveTo(4.8, 0);
         context.lineTo(-3.6, -2.7);
@@ -2769,7 +2859,7 @@
       context.save();
       context.strokeStyle = celestialCollision ? "rgba(255, 38, 50, 0.98)" : "rgba(255, 68, 95, 0.42)";
       context.shadowColor = celestialCollision ? "rgba(255, 24, 36, 0.95)" : "rgba(255, 43, 82, 0.5)";
-      context.shadowBlur = celestialCollision ? 12 : 5;
+      context.shadowBlur = this.glowBlur(celestialCollision ? 12 : 5);
       context.lineWidth = celestialCollision ? 2.1 : 1.15;
       context.setLineDash([5, 5]);
       context.beginPath();
@@ -2796,37 +2886,44 @@
       const radius = this.sun.radius * pulse * this.cameraZoom;
       const position = this.worldToScreen(this.sun.x, this.sun.y);
       if (!this.isOnScreen(position, radius * 3)) return;
-      const halo = context.createRadialGradient(
-        position.x,
-        position.y,
-        radius * 0.15,
-        position.x,
-        position.y,
-        radius * 2.7,
-      );
-      halo.addColorStop(0, "rgba(255, 250, 192, 0.95)");
-      halo.addColorStop(0.22, "rgba(255, 216, 74, 0.72)");
-      halo.addColorStop(0.55, "rgba(255, 157, 38, 0.16)");
-      halo.addColorStop(1, "rgba(255, 128, 32, 0)");
-      context.fillStyle = halo;
-      context.beginPath();
-      context.arc(position.x, position.y, radius * 2.7, 0, TAU);
-      context.fill();
+      if (!this.lowEffects) {
+        const halo = context.createRadialGradient(
+          position.x,
+          position.y,
+          radius * 0.15,
+          position.x,
+          position.y,
+          radius * 2.7,
+        );
+        halo.addColorStop(0, "rgba(255, 250, 192, 0.95)");
+        halo.addColorStop(0.22, "rgba(255, 216, 74, 0.72)");
+        halo.addColorStop(0.55, "rgba(255, 157, 38, 0.16)");
+        halo.addColorStop(1, "rgba(255, 128, 32, 0)");
+        context.fillStyle = halo;
+        context.beginPath();
+        context.arc(position.x, position.y, radius * 2.7, 0, TAU);
+        context.fill();
+      }
 
-      const core = context.createRadialGradient(
-        position.x - radius * 0.25,
-        position.y - radius * 0.25,
-        radius * 0.1,
-        position.x,
-        position.y,
-        radius,
-      );
-      core.addColorStop(0, "#fffbe5");
-      core.addColorStop(0.42, "#ffe76a");
-      core.addColorStop(1, "#ffae28");
+      const core = this.lowEffects
+        ? "#ffe76a"
+        : (() => {
+          const gradient = context.createRadialGradient(
+            position.x - radius * 0.25,
+            position.y - radius * 0.25,
+            radius * 0.1,
+            position.x,
+            position.y,
+            radius,
+          );
+          gradient.addColorStop(0, "#fffbe5");
+          gradient.addColorStop(0.42, "#ffe76a");
+          gradient.addColorStop(1, "#ffae28");
+          return gradient;
+        })();
       context.save();
       context.shadowColor = "#ffd84a";
-      context.shadowBlur = 30;
+      context.shadowBlur = this.glowBlur(30);
       context.fillStyle = core;
       context.beginPath();
       context.arc(position.x, position.y, radius, 0, TAU);
@@ -2848,21 +2945,23 @@
       const position = this.worldToScreen(planet.x, planet.y);
       if (!this.isOnScreen(position, radius * 2.5)) return;
 
-      const halo = context.createRadialGradient(
-        position.x,
-        position.y,
-        radius * 0.2,
-        position.x,
-        position.y,
-        radius * 2.35,
-      );
-      halo.addColorStop(0, planet.coreColor);
-      halo.addColorStop(0.38, planet.edgeColor);
-      halo.addColorStop(1, "rgba(35, 15, 86, 0)");
-      context.fillStyle = halo;
-      context.beginPath();
-      context.arc(position.x, position.y, radius * 2.35, 0, TAU);
-      context.fill();
+      if (!this.lowEffects) {
+        const halo = context.createRadialGradient(
+          position.x,
+          position.y,
+          radius * 0.2,
+          position.x,
+          position.y,
+          radius * 2.35,
+        );
+        halo.addColorStop(0, planet.coreColor);
+        halo.addColorStop(0.38, planet.edgeColor);
+        halo.addColorStop(1, "rgba(35, 15, 86, 0)");
+        context.fillStyle = halo;
+        context.beginPath();
+        context.arc(position.x, position.y, radius * 2.35, 0, TAU);
+        context.fill();
+      }
 
       if (planet.hasRings) {
         context.save();
@@ -2870,7 +2969,7 @@
         context.rotate(-0.32);
         context.strokeStyle = "rgba(255, 232, 171, 0.78)";
         context.shadowColor = planet.coreColor;
-        context.shadowBlur = 10;
+        context.shadowBlur = this.glowBlur(10);
         context.lineWidth = Math.max(1.1, radius * 0.13);
         context.beginPath();
         context.ellipse(0, 0, radius * 1.65, radius * 0.52, 0, 0, TAU);
@@ -2878,20 +2977,25 @@
         context.restore();
       }
 
-      const core = context.createRadialGradient(
-        position.x - radius * 0.25,
-        position.y - radius * 0.28,
-        radius * 0.08,
-        position.x,
-        position.y,
-        radius,
-      );
-      core.addColorStop(0, "#fff7ff");
-      core.addColorStop(0.18, planet.coreColor);
-      core.addColorStop(1, planet.edgeColor);
+      const core = this.lowEffects
+        ? planet.coreColor
+        : (() => {
+          const gradient = context.createRadialGradient(
+            position.x - radius * 0.25,
+            position.y - radius * 0.28,
+            radius * 0.08,
+            position.x,
+            position.y,
+            radius,
+          );
+          gradient.addColorStop(0, "#fff7ff");
+          gradient.addColorStop(0.18, planet.coreColor);
+          gradient.addColorStop(1, planet.edgeColor);
+          return gradient;
+        })();
       context.save();
       context.shadowColor = planet.coreColor;
-      context.shadowBlur = 18;
+      context.shadowBlur = this.glowBlur(18);
       context.fillStyle = core;
       context.beginPath();
       context.arc(position.x, position.y, radius, 0, TAU);
@@ -2955,7 +3059,7 @@
       context.rotate(player.angle);
       context.globalAlpha = player.invulnerable > 0 ? 0.72 : 1;
       context.shadowColor = "#ff4fbd";
-      context.shadowBlur = 18;
+      context.shadowBlur = this.glowBlur(18);
       context.strokeStyle = "#ff89d4";
       context.fillStyle = "rgba(255, 79, 189, 0.22)";
       context.lineWidth = 1.25;
@@ -2963,7 +3067,7 @@
       if (player.shieldCharges > 0) {
         context.save();
         context.globalAlpha = 0.34;
-        context.shadowBlur = 12;
+        context.shadowBlur = this.glowBlur(12);
         context.lineWidth = 0.95;
         for (let index = 0; index < player.shieldCharges; index += 1) {
           const layer = SHIELD_LAYERS[index];
@@ -3029,7 +3133,7 @@
         context.save();
         context.translate(-20, 0);
         context.shadowColor = "#ffd84a";
-        context.shadowBlur = 10;
+        context.shadowBlur = this.glowBlur(10);
         context.fillStyle = "rgba(255, 216, 74, 0.56)";
         context.strokeStyle = "#fff1a7";
         context.lineWidth = 1;
@@ -3122,7 +3226,9 @@
       context.stroke();
 
       context.shadowColor = color;
-      context.shadowBlur = isSuperBomb ? 28 : isBomb || isEnemyBomb ? 18 : 12;
+      context.shadowBlur = this.glowBlur(
+        isSuperBomb ? 28 : isBomb || isEnemyBomb ? 18 : 12,
+      );
       context.fillStyle = color;
       context.beginPath();
       context.arc(bullet.x, bullet.y, bullet.radius, 0, TAU);
@@ -3141,7 +3247,7 @@
         context.globalAlpha = (1 - progress) * (fragment.isSuperBomb ? 0.84 : 0.62);
         context.strokeStyle = fragment.color;
         context.shadowColor = fragment.color;
-        context.shadowBlur = fragment.isSuperBomb ? 32 : 16;
+        context.shadowBlur = this.glowBlur(fragment.isSuperBomb ? 32 : 16);
         context.lineWidth = fragment.isSuperBomb ? 5 : 2.4;
         context.beginPath();
         context.arc(0, 0, Math.max(4, fragment.maxRadius * progress), 0, TAU);
@@ -3155,7 +3261,7 @@
       if (fragment.type === "spark") {
         context.strokeStyle = fragment.color;
         context.shadowColor = fragment.color;
-        context.shadowBlur = 8;
+        context.shadowBlur = this.glowBlur(8);
         context.lineWidth = fragment.radius;
         context.beginPath();
         context.moveTo(-fragment.radius * 2, 0);
@@ -3165,7 +3271,7 @@
         context.strokeStyle = "#ff89d4";
         context.fillStyle = "rgba(255, 79, 189, 0.24)";
         context.shadowColor = "#ff4fbd";
-        context.shadowBlur = 12;
+        context.shadowBlur = this.glowBlur(12);
         context.lineWidth = 1.2;
         if (fragment.piece === "saucer") {
           context.beginPath();
@@ -3197,7 +3303,7 @@
       context.globalAlpha = 0.42;
       context.strokeStyle = "#62e9ff";
       context.shadowColor = "#62e9ff";
-      context.shadowBlur = 16;
+      context.shadowBlur = this.glowBlur(16);
       context.lineWidth = 1.3;
       context.setLineDash([7, 6]);
       context.beginPath();
@@ -3206,7 +3312,7 @@
       context.restore();
 
       context.shadowColor = "#dffaff";
-      context.shadowBlur = 10;
+      context.shadowBlur = this.glowBlur(10);
       context.fillStyle = "rgba(224, 245, 255, 0.94)";
       context.fillRect(-43, -2.4, 86, 4.8);
       context.fillStyle = "#4f92d8";
@@ -3251,7 +3357,7 @@
       context.scale(pulse, pulse);
       context.globalAlpha = opacity;
       context.shadowColor = color;
-      context.shadowBlur = isSuperBomb ? 26 : 18;
+      context.shadowBlur = this.glowBlur(isSuperBomb ? 26 : 18);
       context.strokeStyle = color;
       context.fillStyle = isSpread
         ? "rgba(255, 79, 189, 0.22)"

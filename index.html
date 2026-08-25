@@ -9,7 +9,7 @@
       content="Orbital Mechanics Is for Losers: a neon gravity game with asteroids, enemy ships, and five speed levels."
     >
     <title>Orbital Mechanics Is for Losers</title>
-    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/style.css?v=20260825-02">
   </head>
   <body>
     <main class="game-shell" aria-label="Orbital Mechanics Is for Losers game">
@@ -33,8 +33,13 @@
 
       <header class="hud" aria-label="Mission status">
         <div class="hud__brand">
-          <span class="hud__eyebrow">ORBITAL SURVIVAL</span>
           <strong>ORBITAL MECHANICS<br />IS FOR LOSERS</strong>
+          <section class="mission-control" aria-label="Mission control">
+            <span class="mission-control__label">Mission Control</span>
+            <p class="mission-status" id="missionDisplay" aria-label="Current orbital mission">
+              TUTORIAL 01/04 // ORBIT MARS 00%
+            </p>
+          </section>
         </div>
 
         <dl class="hud__stats">
@@ -65,36 +70,43 @@
         </dl>
       </header>
 
-      <p class="mission-status" id="missionDisplay" aria-label="Current orbital mission">
-        TUTORIAL 01/04 // ORBIT MARS 00%
-      </p>
-
       <p class="controls-ribbon" id="controlsDescription">
         <span><kbd>W</kbd>/<kbd>↑</kbd> thrust</span>
         <span><kbd>S</kbd>/<kbd>↓</kbd> reverse</span>
         <span><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> turn</span>
         <span><kbd>Space</kbd> cannon</span>
         <span><kbd>B</kbd> bomb</span>
-        <span>touch ISS to dock + recharge</span>
+        <span><kbd>V</kbd> superbomb</span>
+        <span>Touch Space Station to Dock + Recharge</span>
         <span><kbd>M</kbd> sound <b id="soundStatus">on</b></span>
       </p>
 
       <section class="overlay" id="startScreen" aria-labelledby="startTitle">
         <div class="overlay__panel">
-          <p class="overlay__eyebrow">STARFLEET TRAINING // 2387</p>
           <h1 class="overlay__title" id="startTitle">ORBITAL MECHANICS<br />IS FOR LOSERS</h1>
           <p class="overlay__lede">
-            Enter a live orbit. Bend every shot around the sun. Bring the ship home.
+            Deliver packages, Try Not to Die
           </p>
-          <div class="overlay__details" aria-label="Scoring and mission rules">
-            <span><b>+02</b> scout ship</span>
-            <span><b>+07</b> armored ship</span>
-            <span><b>03</b> lives</span>
-          </div>
           <button class="overlay__action" id="startButton" type="button">
             Launch mission <span aria-hidden="true">→</span>
           </button>
           <p class="overlay__prompt">Press <kbd>Space</kbd> to launch</p>
+        </div>
+      </section>
+
+      <section class="overlay" id="pauseScreen" aria-labelledby="pauseTitle" hidden>
+        <div class="overlay__panel">
+          <h2 class="overlay__title" id="pauseTitle">PAUSED</h2>
+          <p class="overlay__lede">Mission control is holding your orbit.</p>
+          <div class="overlay__actions">
+            <button class="overlay__action overlay__action--secondary" id="pauseRestartButton" type="button">
+              Restart
+            </button>
+            <button class="overlay__action" id="continueButton" type="button">
+              Continue <span aria-hidden="true">→</span>
+            </button>
+          </div>
+          <p class="overlay__prompt">Press <kbd>Esc</kbd> to continue</p>
         </div>
       </section>
 
