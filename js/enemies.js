@@ -7,7 +7,7 @@
   // Enemies use the same velocity units as the player. Their engines are
   // intentionally powerful enough to reach this cap while pursuing, rather
   // than spending most of an encounter below it.
-  const ENEMY_TOP_SPEED = 290 / KILOMETERS_PER_WORLD_UNIT;
+  const ENEMY_TOP_SPEED = 261 / KILOMETERS_PER_WORLD_UNIT;
   const ENEMY_VARIANTS = Object.freeze({
     scout: Object.freeze({
       radius: 17,

@@ -44,6 +44,7 @@
     Object.freeze({ color: "#79ff9b", name: "green" }),
     Object.freeze({ color: "#ff6868", name: "red" }),
   ]);
+  const PLAYER_HULL_MAX = 5;
   // A compressed, playable solar system: the ordering and relative spacing are
   // solar-system based, while the distances remain compact enough for a canvas game.
   const MAP_SCALE = 36;
@@ -220,7 +221,7 @@
       this.state = "start";
       this.score = 0;
       this.lives = 3;
-      this.hull = 3;
+      this.hull = PLAYER_HULL_MAX;
       this.currentLevel = levelForScore(0);
       this.player = null;
       this.spaceStation = null;
@@ -316,7 +317,7 @@
       this.state = "playing";
       this.score = 0;
       this.lives = 3;
-      this.hull = 3;
+      this.hull = PLAYER_HULL_MAX;
       this.currentLevel = levelForScore(0);
       this.asteroids.length = 0;
       this.enemies.length = 0;
@@ -1054,7 +1055,7 @@
         vy: orbit.vy,
         angle: Math.atan2(orbit.vy, orbit.vx),
         radius: 20,
-        collisionRadius: 8,
+        collisionRadius: 6,
         maxSpeed: PLAYER_MAX_SPEED,
         shootCooldown: 0.24,
         bombCooldown: 0,
@@ -1067,7 +1068,7 @@
         bombCharges: 0,
         superBombCharges: 0,
         spreadTimer: 0,
-        cargoPackage: false,
+        cargoPackage: this.deliveryState === "deliver",
         docked: Boolean(station),
         dockCooldown: 0,
         active: true,
@@ -1081,7 +1082,7 @@
       this.cameraZoom = this.zoomForSpeed(Math.hypot(orbit.vx, orbit.vy));
       this.projectPlayerOrbit();
       this.orbitProjectionTimer = PROJECTION_REFRESH_INTERVAL;
-      this.hull = 3;
+      this.hull = PLAYER_HULL_MAX;
       if (this.deliveryState === "collect") this.pickupDeliveryPackage();
       this.syncHud();
     }
@@ -1375,6 +1376,16 @@
         }
 
         if (bullet.owner === "player") {
+          for (const powerup of this.powerups) {
+            if (powerup.dead || bullet.dead) continue;
+            if (this.objectsOverlap(bullet, powerup)) {
+              bullet.dead = true;
+              this.collectPowerup(powerup);
+              break;
+            }
+          }
+          if (bullet.dead) continue;
+
           if (isBombKind(bullet.kind)) {
             const enemyImpact = this.enemies.some(
               (enemy) => !enemy.dead && this.objectsOverlap(bullet, enemy),
@@ -1562,7 +1573,7 @@
       if (this.hull <= 0) {
         this.loseLife("hull failure");
       } else {
-        this.announce(`Hull hit. ${this.hull} of 3 integrity remaining.`);
+        this.announce(`Hull hit. ${this.hull} of ${PLAYER_HULL_MAX} integrity remaining.`);
       }
     }
 
@@ -1570,21 +1581,15 @@
       if (!this.player || !this.player.active) return;
 
       const player = this.player;
-      if (player.cargoPackage && this.deliveryState === "deliver") {
-        player.cargoPackage = false;
-        this.deliveryTarget = null;
-        this.deliveryState = "collect";
-      }
       player.active = false;
       player.spreadTimer = 0;
       player.bombCharges = 0;
       player.superBombCharges = 0;
-      this.resetActiveMissionProgress();
       this.powerups.length = 0;
       for (const bullet of this.bullets) {
         if (isBombKind(bullet.kind)) bullet.dead = true;
       }
-      for (let damageStage = player.damage + 1; damageStage <= 3; damageStage += 1) {
+      for (let damageStage = player.damage + 1; damageStage <= PLAYER_HULL_MAX; damageStage += 1) {
         this.spawnDamagePiece(damageStage);
       }
       this.spawnBurst(player, "#ff4fbd", 18);
@@ -1598,7 +1603,9 @@
         this.endGame();
       } else {
         this.respawnTimer = 1.05;
-        this.announce(`${reason}. ${this.lives} lives remaining.`);
+        this.announce(
+          `${reason}. ${this.lives} lives remaining. Respawning at Space Station; mission progress retained.`,
+        );
       }
     }
 
@@ -1732,7 +1739,7 @@
       if (!hullDamaged && !shieldDamaged) return false;
 
       this.player.damage = 0;
-      this.hull = 3;
+      this.hull = PLAYER_HULL_MAX;
       this.player.shieldCharges = this.shieldRewards;
       this.spawnBurst(this.player, "#ffb2e0", 14);
       if (shieldDamaged) {
@@ -1758,11 +1765,20 @@
     spawnDamagePiece(stage) {
       if (!this.player) return;
       const player = this.player;
-      const pieceByStage = ["", "portNacelle", "starboardNacelle", "saucer"];
+      const pieceByStage = [
+        "",
+        "portNacelle",
+        "starboardNacelle",
+        "portPylon",
+        "starboardPylon",
+        "saucer",
+      ];
       const localOffsets = [
         null,
         { x: -12, y: 11 },
         { x: -12, y: -11 },
+        { x: -11, y: 9 },
+        { x: -11, y: -9 },
         { x: 12, y: 0 },
       ];
       const offset = localOffsets[stage] || { x: 0, y: 0 };
@@ -1770,7 +1786,8 @@
       const sine = Math.sin(player.angle);
       const worldOffsetX = offset.x * cosine - offset.y * sine;
       const worldOffsetY = offset.x * sine + offset.y * cosine;
-      const kickAngle = player.angle + (stage === 1 ? Math.PI / 2 : stage === 2 ? -Math.PI / 2 : 0);
+      const kickDirections = [0, Math.PI / 2, -Math.PI / 2, Math.PI * 0.72, -Math.PI * 0.72, 0];
+      const kickAngle = player.angle + (kickDirections[stage] || 0);
 
       this.debris.push({
         type: "shipPiece",
@@ -1781,7 +1798,7 @@
         vy: player.vy + Math.sin(kickAngle) * random(42, 76),
         angle: player.angle,
         spin: random(-4.6, 4.6),
-        radius: stage === 3 ? 10 : 7,
+        radius: stage === PLAYER_HULL_MAX ? 10 : stage >= 3 ? 5 : 7,
         ttl: random(2.4, 3.7),
         dead: false,
       });
@@ -1924,7 +1941,7 @@
       this.player.dockCooldown = 0;
       this.placeDockedPlayer();
       const repaired = this.repairPlayerHull();
-      this.hull = 3;
+      this.hull = PLAYER_HULL_MAX;
       this.player.damage = 0;
       this.player.shieldCharges = this.shieldRewards;
       this.spawnBurst(this.spaceStation, "#62e9ff", 18);
@@ -2184,7 +2201,7 @@
         this.player.damage = 0;
         this.player.damageCooldown = 0;
         this.player.shieldCharges = this.shieldRewards;
-        this.hull = 3;
+        this.hull = PLAYER_HULL_MAX;
         this.spawnBurst(this.player, "#62e9ff", 20);
         this.syncHud();
       }
@@ -2587,6 +2604,31 @@
           this.missionDirection < 0,
         );
         context.stroke();
+
+        if (this.missionDirection !== 0) {
+          const arrowAngle =
+            this.missionStartAngle +
+            this.missionDirection * Math.max(this.missionProgress, 0.12);
+          const arrowX = position.x + Math.cos(arrowAngle) * radius;
+          const arrowY = position.y + Math.sin(arrowAngle) * radius;
+          const tangentAngle = arrowAngle + this.missionDirection * (Math.PI / 2);
+
+          context.save();
+          context.translate(arrowX, arrowY);
+          context.rotate(tangentAngle);
+          context.globalAlpha = 0.96;
+          context.fillStyle = target.coreColor;
+          context.shadowColor = target.coreColor;
+          context.shadowBlur = this.glowBlur(14);
+          context.beginPath();
+          context.moveTo(9, 0);
+          context.lineTo(-5.5, -5.2);
+          context.lineTo(-2.2, 0);
+          context.lineTo(-5.5, 5.2);
+          context.closePath();
+          context.fill();
+          context.restore();
+        }
       }
 
       context.restore();
@@ -3119,12 +3161,18 @@
       context.fill();
       context.stroke();
 
-      context.beginPath();
-      context.moveTo(-8, -4);
-      context.lineTo(-15, -10);
-      context.moveTo(-8, 4);
-      context.lineTo(-15, 10);
-      context.stroke();
+      if (player.damage < 4) {
+        context.beginPath();
+        context.moveTo(-8, -4);
+        context.lineTo(-15, -10);
+        context.stroke();
+      }
+      if (player.damage < 3) {
+        context.beginPath();
+        context.moveTo(-8, 4);
+        context.lineTo(-15, 10);
+        context.stroke();
+      }
 
       if (player.damage < 2) this.drawNacelle(context, -11);
       if (player.damage < 1) this.drawNacelle(context, 11);
@@ -3278,6 +3326,13 @@
           context.arc(0, 0, 9, -1.2, 1.25);
           context.lineTo(-2, 0);
           context.closePath();
+        } else if (fragment.piece === "portPylon" || fragment.piece === "starboardPylon") {
+          context.beginPath();
+          context.moveTo(-7, -2);
+          context.lineTo(7, 2);
+          context.lineTo(7, -2);
+          context.lineTo(-7, 2);
+          context.closePath();
         } else {
           context.beginPath();
           context.roundRect(-9, -2.5, 18, 5, 2.5);
@@ -3414,7 +3469,7 @@
 
     syncHud() {
       const scoreText = String(this.score).padStart(4, "0");
-      const hullPips = Array.from({ length: 3 }, (_, index) =>
+      const hullPips = Array.from({ length: PLAYER_HULL_MAX }, (_, index) =>
         index < this.hull ? "●" : "○",
       ).join(" ");
       const shieldCount = this.player && this.player.active ? this.player.shieldCharges : 0;
@@ -3432,7 +3487,7 @@
       this.elements.score.textContent = scoreText;
       this.syncSpeedDisplay();
       this.elements.hull.textContent = hullPips;
-      this.elements.hull.setAttribute("aria-label", `Hull ${this.hull} of 3`);
+      this.elements.hull.setAttribute("aria-label", `Hull ${this.hull} of ${PLAYER_HULL_MAX}`);
       this.elements.shield.innerHTML = shieldPips;
       this.elements.shield.setAttribute("aria-label", `${shieldCount} shields active`);
       this.elements.bombs.textContent = `${bombCount} / ${superBombCount}`;
